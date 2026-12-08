@@ -1,0 +1,49 @@
+{
+  "api": 1,
+  "name": "json-tools",
+  "version": "0.1.0",
+  "description": "Sandboxed WebAssembly tools for formatting JSON and generating URL slugs.",
+  "runtime": "wasm",
+  "entry": "tool.wasm",
+  "powers": [],
+  "contributes": {
+    "tools": [
+      {
+        "name": "json_format",
+        "description": "Validate and pretty-print (or minify) a JSON string.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "json": { "type": "string", "description": "Raw JSON string to validate and format." },
+            "compact": { "type": "boolean", "description": "Set true to emit compact single-line JSON." }
+          },
+          "required": ["json"]
+        },
+        "read_only": true,
+        "timeout_secs": 15
+      },
+      {
+        "name": "slugify",
+        "description": "Convert arbitrary text into a lowercase URL-safe slug.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "text": { "type": "string", "description": "Text to slugify." }
+          },
+          "required": ["text"]
+        },
+        "read_only": true,
+        "timeout_secs": 15
+      }
+    ],
+    "settings": [
+      {
+        "key": "separator",
+        "type": "string",
+        "label": "Slug separator",
+        "default": "-",
+        "help": "Character used between words in slugify."
+      }
+    ]
+  }
+}

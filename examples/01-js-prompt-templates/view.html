@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Prompt Templates</title>
+  <style>
+    body { padding: 16px; }
+    header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 8px; }
+    h1 { margin: 0; font-size: 16px; font-weight: 600; }
+    p.sub { margin: 0 0 14px; color: var(--text-2); }
+    button {
+      background: var(--bg-side);
+      color: var(--text-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 6px 10px;
+      cursor: pointer;
+      transition: background 120ms ease;
+    }
+    button:hover { background: var(--bg-hover); }
+    :root[data-reduce-motion] button,
+    @media (prefers-reduced-motion: reduce) {
+      button { transition: none; }
+    }
+    .card {
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      background: var(--bg-side);
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+    .title { font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+    .badge { color: var(--green); font-size: 11px; font-weight: 500; }
+    .body { color: var(--text-2); white-space: pre-wrap; margin: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Prompt Templates</h1>
+    <button id="open-settings" type="button">Plugin Settings</button>
+  </header>
+  <p class="sub">Click the magic-wand button in any composer to insert your active template.</p>
+  <div id="cards"></div>
+
+  <script>
+    'use strict'
+    const or = window.openremote
+    const ITEMS = [
+      {
+        key: 'review',
+        title: 'Code review checklist',
+        text: 'Review the current diff for correctness bugs, security edges, and missing test coverage. Cite exact file paths and line numbers.',
+      },
+      {
+        key: 'bugfix',
+        title: 'Root-cause bug report',
+        text: 'Reproduce the issue first, identify the root cause before editing, apply the minimal fix, and add a regression test.',
+      },
+      {
+        key: 'tests',
+        title: 'Write regression tests',
+        text: 'Write focused unit tests covering happy paths, invalid inputs, and boundary conditions for the recent changes.',
+      },
+    ]
+
+    async function render() {
+      const { values } = await or.settings.get()
+      const active = values.default_template || 'review'
+      const host = document.getElementById('cards')
+      host.replaceChildren()
+      for (const item of ITEMS) {
+        const card = document.createElement('div')
+        card.className = 'card'
+        const head = document.createElement('div')
+        head.className = 'title'
+        const label = document.createElement('span')
+        label.textContent = item.title
+        head.append(label)
+        if (item.key === active) {
+          const badge = document.createElement('span')
+          badge.className = 'badge'
+          badge.textContent = 'Active in composer'
+          head.append(badge)
+        }
+        const body = document.createElement('p')
+        body.className = 'body'
+        body.textContent = item.text
+        card.append(head, body)
+        host.append(card)
+      }
+    }
+
+    document.getElementById('open-settings').addEventListener('click', () => or.ui.openSettings())
+    or.settings.onChange(() => render().catch(() => {}))
+    render().catch((e) => or.ui.toast(e.message))
+  </script>
+</body>
+</html>

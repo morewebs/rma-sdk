@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rma.moreweb.space/schemas/marketplace.schema.json",
+  "title": "RMA / Claude Code Marketplace Catalog (.claude-plugin/marketplace.json)",
+  "type": "object",
+  "required": ["name", "plugins"],
+  "properties": {
+    "$schema": { "type": "string" },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,63}$"
+    },
+    "owner": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "url": { "type": "string" },
+        "email": { "type": "string" }
+      }
+    },
+    "pluginRoot": {
+      "type": "string",
+      "description": "Optional base folder prepended to relative plugin source paths."
+    },
+    "metadata": {
+      "type": "object",
+      "properties": {
+        "description": { "type": "string" },
+        "version": { "type": "string" }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "source"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+          "displayName": { "type": "string" },
+          "description": { "type": "string" },
+          "version": { "type": "string" },
+          "author": {
+            "type": "object",
+            "properties": {
+              "name": { "type": "string" },
+              "url": { "type": "string" }
+            }
+          },
+          "homepage": { "type": "string" },
+          "license": { "type": "string" },
+          "category": { "type": "string" },
+          "keywords": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "content_sha256": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$",
+            "description": "Optional 64-hex SHA-256 content hash pin verified by RMA against the fetched plugin tree before staging."
+          },
+          "source": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "required": ["source"],
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "enum": ["github", "git", "url", "git-subdir", "npm", "archive", "command"]
+                  },
+                  "repo": { "type": "string" },
+                  "url": { "type": "string" },
+                  "path": { "type": "string" },
+                  "ref": { "type": "string" },
+                  "sha": { "type": "string" },
+                  "type": { "type": "string" },
+                  "sha256": { "type": "string", "pattern": "^[a-fA-F0-9]{64}$" },
+                  "package": { "type": "string" },
+                  "version": { "type": "string" },
+                  "registry": { "type": "string" },
+                  "command": { "type": "string" },
+                  "timeout": { "type": "integer", "minimum": 1 }
+                }
+              }
+            ]
+          },
+          "metadata": {
+            "type": "object",
+            "properties": {
+              "openremote": {
+                "type": "object",
+                "properties": {
+                  "runtime": { "type": "string", "enum": ["process", "wasm", "js", "content"] },
+                  "powers": {
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "enum": ["run_programs", "read_chats", "agent_tools", "network", "microphone"]
+                    }
+                  },
+                  "icon": {
+                    "type": "string",
+                    "description": "Relative path from the marketplace root to a PNG logo (<= 128 KiB, <= 1024x1024)."
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

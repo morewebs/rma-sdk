@@ -1,0 +1,13 @@
+{
+  "harnesses": [
+    {
+      "id": "echo-acp",
+      "label": "Echo ACP Agent",
+      "command": "node",
+      "args": ["./agent.mjs"],
+      "env": {
+        "ECHO_ACP_PREFIX": "EchoACP"
+      }
+    }
+  ]
+}

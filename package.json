@@ -1,0 +1,49 @@
+{
+  "name": "@morewebs/rma-sdk-kit",
+  "version": "0.1.0",
+  "description": "Developer SDK, CLI, schemas, docs, examples, and installable agent skills for building plugins, harnesses, bots, and integrations on top of RMA",
+  "license": "MIT",
+  "type": "module",
+  "bin": {
+    "rma-sdk": "./cli/rma-sdk.mjs"
+  },
+  "exports": {
+    ".": {
+      "types": "./packages/daemon-client/index.d.ts",
+      "import": "./packages/daemon-client/index.mjs"
+    },
+    "./daemon": {
+      "types": "./packages/daemon-client/index.d.ts",
+      "import": "./packages/daemon-client/index.mjs"
+    },
+    "./plugin-js": {
+      "types": "./packages/plugin-js/index.d.ts",
+      "import": "./packages/plugin-js/index.mjs"
+    },
+    "./plugin-process": {
+      "types": "./packages/plugin-process-node/index.d.ts",
+      "import": "./packages/plugin-process-node/index.mjs"
+    },
+    "./validate": {
+      "import": "./cli/validate.mjs"
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "validate:skills": "node cli/rma-sdk.mjs validate-skills skills",
+    "validate:examples": "node cli/rma-sdk.mjs validate-all examples"
+  },
+  "keywords": [
+    "rma",
+    "openremote",
+    "sdk",
+    "plugins",
+    "agent-skills",
+    "mcp",
+    "acp",
+    "wasm"
+  ]
+}

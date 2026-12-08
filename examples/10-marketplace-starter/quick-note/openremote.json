@@ -1,0 +1,14 @@
+{
+  "api": 1,
+  "name": "quick-note",
+  "version": "0.1.0",
+  "description": "Insert a timestamped scratchpad heading into the composer.",
+  "runtime": "js",
+  "entry": "main.js",
+  "powers": [],
+  "contributes": {
+    "composer_inputs": [
+      { "id": "stamp", "label": "Timestamp note", "icon": "note-pencil" }
+    ]
+  }
+}

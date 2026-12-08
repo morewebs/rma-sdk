@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Workspace Inspector</title>
+  <style>
+    body { padding: 16px; }
+    .row { display: flex; gap: 8px; margin-bottom: 12px; }
+    input {
+      flex: 1;
+      background: var(--bg-side);
+      color: var(--text-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 6px 10px;
+      font: inherit;
+    }
+    button {
+      background: var(--bg-side);
+      color: var(--text-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--bg-hover); }
+    pre {
+      background: var(--bg-side);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 12px;
+      overflow: auto;
+      max-height: 460px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Workspace Inspector</h1>
+  <div class="row">
+    <input id="dir" type="text" placeholder="Absolute folder path (empty = plugin root)" />
+    <button id="scan" type="button">Inspect</button>
+    <button id="settings" type="button">Settings</button>
+  </div>
+  <pre id="out">Ready.</pre>
+  <script>
+    'use strict'
+    const or = window.openremote
+    const dirEl = document.getElementById('dir')
+    const outEl = document.getElementById('out')
+
+    async function inspect() {
+      outEl.textContent = 'Scanning...'
+      try {
+        const res = await or.program.request('inspect', { path: dirEl.value.trim() })
+        outEl.textContent = JSON.stringify(res, null, 2)
+      } catch (err) {
+        outEl.textContent = `Error: ${err.message}`
+      }
+    }
+
+    document.getElementById('scan').addEventListener('click', inspect)
+    document.getElementById('settings').addEventListener('click', () => or.ui.openSettings())
+    or.program.request('status', {}).then((s) => {
+      outEl.textContent = JSON.stringify(s, null, 2)
+    }).catch((e) => {
+      outEl.textContent = `Error: ${e.message}`
+    })
+  </script>
+</body>
+</html>

@@ -1,0 +1,519 @@
+//! Zero-async, lightweight JSON-RPC 2.0 stdio SDK for RMA process plugins.
+//!
+//! Speaks protocol version 1 over newline-delimited JSON on stdin/stdout:
+//! - Handles `initialize`, `settings/changed`, `tools/call`, and `ui/request`.
+//! - Supports `log` notifications and bidirectional `chats/*` host callbacks
+//!   (`chats/list`, `chats/read`, `chats/start`, `chats/prompt`, `chats/stop`).
+//! - Exits cleanly when stdin closes (RMA's daemon shutdown signal).
+
+use std::collections::VecDeque;
+use std::io::{self, BufRead, Write};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+pub const PROTOCOL_VERSION: u64 = 1;
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct PluginMeta {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub version: Option<String>,
+    pub root: String,
+    pub data: String,
+    pub scope: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct InitializeParams {
+    pub protocol: u64,
+    pub openremote: String,
+    pub plugin: PluginMeta,
+    #[serde(default)]
+    pub powers: Vec<String>,
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+    pub platform: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ChatContext {
+    pub id: String,
+    #[serde(default)]
+    pub workspace: Option<String>,
+    #[serde(default)]
+    pub harness: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ToolCall {
+    pub name: String,
+    #[serde(default)]
+    pub arguments: Value,
+    pub chat: ChatContext,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UiRequest {
+    pub name: String,
+    #[serde(default)]
+    pub params: Value,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ContentItem {
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ToolResult {
+    pub content: Vec<ContentItem>,
+    #[serde(rename = "isError", default)]
+    pub is_error: bool,
+}
+
+impl ToolResult {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self {
+            content: vec![ContentItem::Text { text: text.into() }],
+            is_error: false,
+        }
+    }
+
+    pub fn json(value: &impl Serialize) -> Self {
+        match serde_json::to_string_pretty(value) {
+            Ok(s) => Self::text(s),
+            Err(err) => Self::error(format!("failed to serialize tool result: {err}")),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            content: vec![ContentItem::Text {
+                text: message.into(),
+            }],
+            is_error: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RpcError {
+    pub code: i64,
+    pub message: String,
+}
+
+impl RpcError {
+    pub fn method_not_found(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32601,
+            message: msg.into(),
+        }
+    }
+
+    pub fn invalid_params(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32602,
+            message: msg.into(),
+        }
+    }
+
+    pub fn internal(msg: impl Into<String>) -> Self {
+        Self {
+            code: -32000,
+            message: msg.into(),
+        }
+    }
+}
+
+/// Bridge for writing logs and calling RMA's `chats/*` methods back over stdio.
+pub struct Host<'a, R: BufRead, W: Write> {
+    reader: &'a mut R,
+    writer: &'a mut W,
+    pending_inbound: &'a mut VecDeque<Value>,
+    next_id: &'a mut u64,
+}
+
+impl<'a, R: BufRead, W: Write> Host<'a, R, W> {
+    pub fn log(&mut self, level: &str, message: &str) -> io::Result<()> {
+        write_json_line(
+            self.writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "method": "log",
+                "params": { "level": level, "message": message }
+            }),
+        )
+    }
+
+    /// Invoke a host method on the RMA daemon (e.g. `chats/list`, `chats/start`).
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let req_id = format!("plugin-{}", *self.next_id);
+        *self.next_id += 1;
+        write_json_line(
+            self.writer,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "method": method,
+                "params": params
+            }),
+        )
+        .map_err(|e| RpcError::internal(format!("failed to send {method}: {e}")))?;
+
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.reader.read_line(&mut line).map_err(|e| {
+                RpcError::internal(format!("failed reading reply for {method}: {e}"))
+            })?;
+            if n == 0 {
+                return Err(RpcError::internal(
+                    "RMA closed stdin while waiting for reply",
+                ));
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let is_reply = msg.get("method").is_none()
+                && msg.get("id").and_then(Value::as_str) == Some(req_id.as_str());
+            if is_reply {
+                if let Some(err) = msg.get("error") {
+                    let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+                    let message = err
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("host call failed")
+                        .to_string();
+                    return Err(RpcError { code, message });
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+            self.pending_inbound.push_back(msg);
+        }
+    }
+
+    pub fn chats_list(&mut self) -> Result<Value, RpcError> {
+        self.call("chats/list", json!({}))
+    }
+
+    pub fn chats_read(&mut self, chat_id: &str) -> Result<Value, RpcError> {
+        self.call("chats/read", json!({ "chat": chat_id }))
+    }
+
+    pub fn chats_start(
+        &mut self,
+        harness: &str,
+        workspace: Option<&str>,
+        model: Option<&str>,
+        prompt: Option<&str>,
+    ) -> Result<Value, RpcError> {
+        let mut params = Map::new();
+        params.insert("harness".into(), Value::String(harness.into()));
+        if let Some(ws) = workspace {
+            params.insert("workspace".into(), Value::String(ws.into()));
+        }
+        if let Some(m) = model {
+            params.insert("model".into(), Value::String(m.into()));
+        }
+        if let Some(p) = prompt {
+            params.insert("prompt".into(), Value::String(p.into()));
+        }
+        self.call("chats/start", Value::Object(params))
+    }
+
+    pub fn chats_prompt(&mut self, chat_id: &str, text: &str) -> Result<Value, RpcError> {
+        self.call("chats/prompt", json!({ "chat": chat_id, "text": text }))
+    }
+
+    pub fn chats_stop(&mut self, chat_id: &str) -> Result<Value, RpcError> {
+        self.call("chats/stop", json!({ "chat": chat_id }))
+    }
+}
+
+pub trait PluginHandler {
+    fn on_initialize(&mut self, _params: &InitializeParams) -> Result<(), RpcError> {
+        Ok(())
+    }
+
+    fn on_settings_changed(&mut self, _settings: &Map<String, Value>) {}
+
+    fn on_tool_call<R: BufRead, W: Write>(
+        &mut self,
+        call: ToolCall,
+        _host: &mut Host<'_, R, W>,
+    ) -> Result<ToolResult, RpcError> {
+        Err(RpcError::method_not_found(format!(
+            "unknown tool '{}'",
+            call.name
+        )))
+    }
+
+    fn on_ui_request<R: BufRead, W: Write>(
+        &mut self,
+        req: UiRequest,
+        _host: &mut Host<'_, R, W>,
+    ) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found(format!(
+            "unknown ui/request '{}'",
+            req.name
+        )))
+    }
+}
+
+fn write_json_line<W: Write>(writer: &mut W, value: &Value) -> io::Result<()> {
+    serde_json::to_writer(&mut *writer, value)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    writer.write_all(b"\n")?;
+    writer.flush()
+}
+
+/// Serve a [`PluginHandler`] over stdin/stdout until stdin closes.
+pub fn serve_stdio<H: PluginHandler>(handler: &mut H) -> io::Result<()> {
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut writer = stdout.lock();
+    serve_io(handler, &mut reader, &mut writer)
+}
+
+/// Serve a [`PluginHandler`] over arbitrary `BufRead`/`Write` streams (great for tests).
+pub fn serve_io<H: PluginHandler, R: BufRead, W: Write>(
+    handler: &mut H,
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<()> {
+    let mut pending_inbound: VecDeque<Value> = VecDeque::new();
+    let mut next_id: u64 = 1;
+    let mut line = String::new();
+
+    loop {
+        let msg = if let Some(queued) = pending_inbound.pop_front() {
+            queued
+        } else {
+            line.clear();
+            let n = reader.read_line(&mut line)?;
+            if n == 0 {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            match serde_json::from_str::<Value>(trimmed) {
+                Ok(v) => v,
+                Err(_) => continue,
+            }
+        };
+
+        let Some(method) = msg.get("method").and_then(Value::as_str) else {
+            continue;
+        };
+        let id = msg.get("id").cloned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+
+        if method == "settings/changed" {
+            if let Some(settings) = params.get("settings").and_then(Value::as_object) {
+                handler.on_settings_changed(settings);
+            }
+            continue;
+        }
+
+        let Some(id) = id else {
+            continue;
+        };
+
+        let response = match method {
+            "initialize" => match serde_json::from_value::<InitializeParams>(params) {
+                Ok(init) => match handler.on_initialize(&init) {
+                    Ok(()) => {
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "protocol": PROTOCOL_VERSION } })
+                    }
+                    Err(e) => error_reply(&id, e),
+                },
+                Err(e) => error_reply(&id, RpcError::invalid_params(e.to_string())),
+            },
+            "tools/call" => match serde_json::from_value::<ToolCall>(params) {
+                Ok(call) => {
+                    let mut host = Host {
+                        reader,
+                        writer,
+                        pending_inbound: &mut pending_inbound,
+                        next_id: &mut next_id,
+                    };
+                    match handler.on_tool_call(call, &mut host) {
+                        Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
+                        Err(e) => error_reply(&id, e),
+                    }
+                }
+                Err(e) => error_reply(&id, RpcError::invalid_params(e.to_string())),
+            },
+            "ui/request" => match serde_json::from_value::<UiRequest>(params) {
+                Ok(req) => {
+                    let mut host = Host {
+                        reader,
+                        writer,
+                        pending_inbound: &mut pending_inbound,
+                        next_id: &mut next_id,
+                    };
+                    match handler.on_ui_request(req, &mut host) {
+                        Ok(val) => json!({ "jsonrpc": "2.0", "id": id, "result": val }),
+                        Err(e) => error_reply(&id, e),
+                    }
+                }
+                Err(e) => error_reply(&id, RpcError::invalid_params(e.to_string())),
+            },
+            other => error_reply(
+                &id,
+                RpcError::method_not_found(format!("unknown method '{other}'")),
+            ),
+        };
+
+        write_json_line(writer, &response)?;
+    }
+
+    Ok(())
+}
+
+fn error_reply(id: &Value, err: RpcError) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": err.code, "message": err.message }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    struct EchoPlugin {
+        greeting: String,
+    }
+
+    impl PluginHandler for EchoPlugin {
+        fn on_initialize(&mut self, params: &InitializeParams) -> Result<(), RpcError> {
+            if let Some(g) = params.settings.get("greeting").and_then(Value::as_str) {
+                self.greeting = g.to_string();
+            }
+            Ok(())
+        }
+
+        fn on_settings_changed(&mut self, settings: &Map<String, Value>) {
+            if let Some(g) = settings.get("greeting").and_then(Value::as_str) {
+                self.greeting = g.to_string();
+            }
+        }
+
+        fn on_tool_call<R: BufRead, W: Write>(
+            &mut self,
+            call: ToolCall,
+            _host: &mut Host<'_, R, W>,
+        ) -> Result<ToolResult, RpcError> {
+            match call.name.as_str() {
+                "greet" => {
+                    let who = call
+                        .arguments
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("world");
+                    Ok(ToolResult::text(format!("{}, {who}!", self.greeting)))
+                }
+                _ => Err(RpcError::method_not_found(call.name)),
+            }
+        }
+
+        fn on_ui_request<R: BufRead, W: Write>(
+            &mut self,
+            req: UiRequest,
+            _host: &mut Host<'_, R, W>,
+        ) -> Result<Value, RpcError> {
+            Ok(json!({ "name": req.name, "greeting": self.greeting }))
+        }
+    }
+
+    #[test]
+    fn handles_initialize_settings_tools_and_ui_requests() {
+        let script = [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocol": 1,
+                    "openremote": "0.6.13",
+                    "plugin": {
+                        "id": "echo@local",
+                        "name": "echo",
+                        "version": "0.1.0",
+                        "root": "/tmp/echo",
+                        "data": "/tmp/data",
+                        "scope": "machine"
+                    },
+                    "powers": ["agent_tools", "run_programs"],
+                    "settings": { "greeting": "Hi" },
+                    "platform": "linux"
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "greet",
+                    "arguments": { "name": "RMA" },
+                    "chat": { "id": "c1", "workspace": "/repo", "harness": "claude", "model": null }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "settings/changed",
+                "params": { "settings": { "greeting": "Hey" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "ui/request",
+                "params": { "name": "state", "params": {} }
+            }),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+
+        let mut reader = Cursor::new(script.into_bytes());
+        let mut out = Vec::new();
+        let mut plugin = EchoPlugin {
+            greeting: "Hello".into(),
+        };
+        serve_io(&mut plugin, &mut reader, &mut out).unwrap();
+
+        let replies: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["result"]["protocol"], 1);
+        assert_eq!(replies[1]["result"]["content"][0]["text"], "Hi, RMA!");
+        assert_eq!(replies[2]["result"]["greeting"], "Hey");
+    }
+}

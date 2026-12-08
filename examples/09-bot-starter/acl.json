@@ -1,0 +1,5 @@
+{
+  "default_policy": "deny",
+  "allowed_requesters": ["owner"],
+  "allowed_channels": []
+}

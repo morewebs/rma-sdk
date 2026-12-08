@@ -1,0 +1,8 @@
+{
+  "api": 1,
+  "name": "team-workflow-pack",
+  "version": "0.1.0",
+  "description": "Content plugin bundling shared skills, slash commands, and subagent definitions for Claude Code & RMA.",
+  "runtime": "content",
+  "powers": []
+}

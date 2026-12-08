@@ -1,0 +1,44 @@
+{
+  "api": 1,
+  "name": "prompt-templates",
+  "version": "0.1.0",
+  "description": "Reusable prompt snippets in the composer and a sidebar template picker.",
+  "runtime": "js",
+  "entry": "composer.js",
+  "powers": [],
+  "contributes": {
+    "composer_inputs": [
+      { "id": "quick-insert", "label": "Insert template", "icon": "magic-wand" }
+    ],
+    "views": [
+      {
+        "id": "templates",
+        "title": "Prompt Templates",
+        "place": "sidebar",
+        "icon": "notebook",
+        "entry": "view.html"
+      }
+    ],
+    "settings": [
+      {
+        "key": "default_template",
+        "type": "enum",
+        "label": "Quick-insert template",
+        "help": "Which template the composer button inserts.",
+        "options": [
+          { "value": "review", "label": "Code review checklist" },
+          { "value": "bugfix", "label": "Root-cause bug report" },
+          { "value": "tests", "label": "Write regression tests" }
+        ],
+        "default": "review"
+      },
+      {
+        "key": "custom_prefix",
+        "type": "string",
+        "label": "Custom prefix",
+        "placeholder": "Optional line prepended to every template",
+        "help": "Added above the inserted template text."
+      }
+    ]
+  }
+}

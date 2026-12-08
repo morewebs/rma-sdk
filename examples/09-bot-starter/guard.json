@@ -1,0 +1,16 @@
+[
+  {
+    "id": "no-force-push",
+    "tool": "shell",
+    "pattern": "git push.*--force",
+    "action": "deny",
+    "reason": "Block destructive force pushes."
+  },
+  {
+    "id": "ask-before-publish",
+    "tool": "shell",
+    "pattern": "npm publish|cargo publish",
+    "action": "ask",
+    "reason": "Publishing packages requires owner confirmation."
+  }
+]

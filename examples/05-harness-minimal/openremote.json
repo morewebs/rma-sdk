@@ -1,0 +1,47 @@
+{
+  "api": 1,
+  "name": "minimal-harness",
+  "version": "0.1.0",
+  "description": "Reference custom harness plugin demonstrating --probe, --catalog, --commands, live model switching, and NDJSON streaming.",
+  "runtime": "process",
+  "powers": ["run_programs"],
+  "harness": {
+    "api": 1,
+    "id": "minimal-harness",
+    "name": "Minimal Harness",
+    "driver": {
+      "windows": "bin/windows-x64/minimal-harness-driver.exe",
+      "macos": "bin/minimal-harness-driver",
+      "linux": "bin/minimal-harness-driver",
+      "default": "bin/minimal-harness-driver"
+    },
+    "args": [],
+    "models": [
+      {
+        "model": "minimal-fast",
+        "display_name": "Minimal Fast",
+        "reasoning_efforts": ["low", "high"],
+        "is_default": true,
+        "detail": "Reference model"
+      },
+      {
+        "model": "minimal-deep",
+        "display_name": "Minimal Deep",
+        "reasoning_efforts": ["medium", "high"],
+        "detail": "Extended reasoning demo"
+      }
+    ],
+    "default_model": "minimal-fast",
+    "settings": "live",
+    "permission_modes": [
+      { "w": "ask", "l": "Ask first" },
+      { "w": "auto", "l": "Run without asking" }
+    ],
+    "default_permission": "ask",
+    "fast": true,
+    "mcp": false,
+    "commands": true,
+    "one_prompt_at_a_time": true,
+    "steers_mid_turn": false
+  }
+}

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>API Status</title>
+  <style>
+    body { padding: 16px; }
+    .row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
+    input {
+      flex: 1;
+      background: var(--bg-side);
+      color: var(--text-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 6px 10px;
+      font: inherit;
+    }
+    button {
+      background: var(--bg-side);
+      color: var(--text-1);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 6px 12px;
+      cursor: pointer;
+    }
+    button:hover { background: var(--bg-hover); }
+    pre {
+      background: var(--bg-side);
+      border: 1px solid var(--line);
+      border-radius: var(--radius, 6px);
+      padding: 12px;
+      overflow: auto;
+      max-height: 420px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .meta { color: var(--text-3); font-size: 12px; margin-bottom: 10px; }
+  </style>
+</head>
+<body>
+  <div class="meta" id="meta">Loading settings...</div>
+  <div class="row">
+    <input id="path" type="text" value="/zen" aria-label="Endpoint path" />
+    <button id="go" type="button">Fetch</button>
+    <button id="settings" type="button">Settings</button>
+  </div>
+  <pre id="output">Press Fetch to call the configured API via openremote.fetch.</pre>
+
+  <script>
+    'use strict'
+    const or = window.openremote
+    const metaEl = document.getElementById('meta')
+    const pathEl = document.getElementById('path')
+    const outEl = document.getElementById('output')
+
+    async function refreshMeta() {
+      const { values, secrets } = await or.settings.get()
+      metaEl.textContent = `Base URL: ${values.base_url} · Token: ${secrets.api_token}`
+      return { values, secrets }
+    }
+
+    async function runFetch() {
+      const { values, secrets } = await refreshMeta()
+      const base = String(values.base_url || '').replace(/\/+$/, '')
+      const rel = String(pathEl.value || '').replace(/^\/?/, '/')
+      const headers = { Accept: 'application/json' }
+      if (secrets.api_token === 'set') {
+        headers.Authorization = 'Bearer {{secret:api_token}}'
+      }
+      outEl.textContent = `GET ${base}${rel}...`
+      try {
+        const res = await or.fetch(`${base}${rel}`, { method: 'GET', headers, timeoutMs: 30000 })
+        const body = await res.text()
+        outEl.textContent = `HTTP ${res.status}\n\n${body}`
+      } catch (err) {
+        outEl.textContent = `Error: ${err.message}`
+      }
+    }
+
+    document.getElementById('go').addEventListener('click', () => runFetch())
+    document.getElementById('settings').addEventListener('click', () => or.ui.openSettings())
+    or.settings.onChange(() => refreshMeta().catch(() => {}))
+    refreshMeta().catch((e) => { metaEl.textContent = e.message })
+  </script>
+</body>
+</html>

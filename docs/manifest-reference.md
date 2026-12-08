@@ -1,0 +1,85 @@
+# Manifest, Powers, and Install Scopes Reference
+
+Every RMA plugin is a directory containing `openremote.json`, `.claude-plugin/plugin.json`, or both (a single folder can serve both RMA and Claude Code). RMA also adapts `.zcode-plugin/plugin.json` folders automatically at install staging.
+
+Machine-readable JSON Schema: [`schemas/openremote.schema.json`](../schemas/openremote.schema.json).
+
+## `openremote.json` Top-Level Fields
+
+| Field | Required | Rules |
+|---|---|---|
+| `api` | Yes | Must be integer `1`. |
+| `name` | Yes (here or in `.claude-plugin/plugin.json`) | Lowercase kebab-case (`^[a-z][a-z0-9-]{0,63}$`). Cannot be `stage` or a built-in harness id (`claude`, `codex`, `grok`, `pi`, `opencode`, `agy`). |
+| `version` | No | Shown during install review and used to detect updates. |
+| `description` | No | One-line summary shown at install review. |
+| `runtime` | Yes | `"process"`, `"wasm"`, `"js"`, or `"content"`. |
+| `entry` | When plugin runs code | Confined relative path inside the plugin folder (or `{ command, args, windows, macos, linux }` for `process`). Bare PATH binaries (`node`, `python3`, `/bin/sh`) are refused. |
+| `powers` | No | Array of declared powers (below). |
+| `harness` | No | Top-level custom harness declaration (see [harness-plugins.md](harness-plugins.md)). `contributes.harnesses` is refused. |
+| `contributes` | No | Object with any subset of `tools`, `composer_inputs`, `views`, `settings`. Unknown keys are refused so nothing hides from install review. |
+
+> **Tip:** Do not put `displayName` inside `openremote.json` - the daemon ignores it and formats `name` in sentence case (`prompt-templates` -> "Prompt templates"). Put `displayName` in `.claude-plugin/marketplace.json` for catalog cards.
+
+## Powers & Install-Record Pinning
+
+RMA enforces a **review-and-pin trust model**:
+
+1. During staging (`POST /plugins/stage`), RMA validates the folder, computes its content hash, and displays every explicit and implied power plus every contribution.
+2. When approved, RMA writes the approved `powers` and `contributes` into its private install record.
+3. Every runtime check reads the install record, never the live `openremote.json` on disk. Editing `openremote.json` after install grants nothing until a fresh install/update review.
+
+| Power | Review Label | Implied Automatically By | What RMA Gates |
+|---|---|---|---|
+| `run_programs` | Run programs on this computer | `runtime: "process"`, `harness` block, Claude hooks / `.mcp.json` / `.lsp.json` | Spawning a process plugin or harness driver |
+| `read_chats` | Read chats and project files | - | `chats/list`, `chats/read`, harness `mcp__openremote__agents_*` read tools |
+| `agent_tools` | Give agents tools, and start, steer and stop chats | Non-empty `contributes.tools` | Exposing MCP tools, `chats/start`, `chats/prompt`/`steer`, `chats/stop`, harness `openremote` MCP server |
+| `network` | Reach the internet | - | WASM `openremote::{http,take}`, JS `openremote.fetch` |
+| `microphone` | Use the microphone | - | Adding `allow="microphone *"` to JS plugin iframes |
+
+## `contributes` Validation Rules & Hard Limits
+
+### `contributes.tools` (`process` and `wasm` only)
+- Max **16 tools** per plugin at install review.
+- `name`: lowercase `snake_case`, letter first, <= 48 chars.
+- Full MCP name `mcp__openremote__<plugin>__<tool>` must be **<= 64 characters** (OpenAI/Anthropic function name limit).
+- `description`: non-empty, <= **1,024 characters**.
+- `input_schema` (or `inputSchema`): JSON Schema with `"type": "object"`, <= **4,096 bytes** serialized.
+- `read_only`: boolean (forwarded as MCP `readOnlyHint`; never bypasses the chat's permission mode).
+- `timeout_secs`: integer `1..=600` (default `120`).
+- When a chat's combined plugin schemas exceed **8 KiB**, RMA compacts up to **64** tool definitions into 48-byte stubs behind `plugin_tool_info` so per-turn prompt budgets stay bounded.
+
+### `contributes.composer_inputs` (`js` and `process` only)
+- `id`: unique lowercase kebab-case, <= 32 chars.
+- `label`: 1..40 chars.
+- `icon`: optional icon name (letters, digits, optional dashes, <= 48 chars). Built-in set: `microphone`, `waveform`, `translate`, `sparkle`, `magicwand`, `notepencil`, `notebook`, `bookopen`, `listchecks`, `chatcircle`, `camera`, `image`, `paperclip`, `globe`, `code`, `terminal`, `robot`, `lightning`, `clock`, `calendar`, `chartbar`, `puzzlepiece` (case and dashes ignored; unknown names fall back to `puzzlepiece`).
+- `entry`: relative JS or HTML page inside the plugin folder. Optional on `js` plugins (defaults to top-level `entry`), **required** on `process` plugins. Each distinct entry page runs in its own hidden background iframe once first clicked.
+
+### `contributes.views` (`js` and `process` only)
+- `id`: unique lowercase kebab-case, <= 32 chars.
+- `title`: 1..48 chars.
+- `place`: `"sidebar"`, `"machines"`, or `"settings"`. **Only `"sidebar"` currently renders in the RMA console** (as a tile under Plugins in the sidebar).
+- `icon`: same icon rules as `composer_inputs`.
+- `entry`: required relative HTML or JS file inside the plugin folder.
+
+### `contributes.settings` (all runtimes)
+- `key`: unique lowercase `snake_case`, <= 64 chars.
+- `type`: `"string"`, `"secret"`, `"boolean"`, `"number"`, or `"enum"`.
+- `label`: required non-empty label.
+- `help`: optional description shown below the label.
+- `placeholder`: optional hint shown in empty text/number inputs when no `default` is displayed.
+- `default`: must match `type`; **forbidden on `secret`**. Text/number fields display `default` as a placeholder and offer a **Use default** button to save it explicitly.
+- `options`: required non-empty array for `enum` (`"eu"` or `{ "value": "eu", "label": "Europe" }`); forbidden on other types.
+- `min`, `max`: numeric bounds (`min <= max`).
+- `required`: enforced before starting `process` and `wasm` plugins (a missing required setting fails the call and names the setting). JS plugins check their own settings (except a `required` secret with `sendTo`).
+- `sendTo` (or `send_to`): allowed only on `secret` settings; must reference one of the plugin's `string` settings. Restricts `{{secret:key}}` interpolation in `openremote.fetch` to the exact URL (and subpaths) explicitly saved by the user in that `string` setting.
+
+## Install Scopes
+
+| Scope | Plugin ID Shape | Behavior |
+|---|---|---|
+| `global` | `name@marketplace` | Synced across Cloud account devices as a deterministic `.tar.gz`, **never auto-installed** - each device shows a Review button and verifies bytes before approving. Settings & secrets stay local per machine. |
+| `machine` | `name@marketplace` | Installed only on this computer (`<data_dir>/plugins/<marketplace>/<name>/`). Required for command-built marketplace plugins. |
+| `project_local` | `name@marketplace~<project>` | Scoped strictly to one project's chats, views, and composers; files stay in RMA's private data folder. |
+| `project` | `name@marketplace~<project>` | Copied into `<repo>/.openremote/plugins/<name>/` (tracked in `.openremote/plugins.json`). Runs from a **private reviewed snapshot** - if the repo copy changes on disk, execution halts until re-reviewed. |
+
+Harness plugins (`harness` block) can only be installed at `global` or `machine` scope, never project scope. Two active plugins with the same `name` cannot expose tools to the same chat.

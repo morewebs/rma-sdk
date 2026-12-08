@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rma.moreweb.space/schemas/openremote.schema.json",
+  "title": "RMA Plugin Manifest (openremote.json)",
+  "description": "Manifest declaring an RMA plugin's runtime, entry point, powers, optional custom harness driver, and console/agent contributions.",
+  "type": "object",
+  "required": ["api", "runtime"],
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "api": {
+      "const": 1,
+      "description": "RMA plugin manifest API version. Must be 1."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{0,63}$",
+      "description": "Plugin id: lowercase letters, digits, and dashes, starting with a letter, up to 64 chars. Cannot be 'stage' or a built-in harness id (claude, codex, grok, pi, opencode, agy). Required unless provided by .claude-plugin/plugin.json."
+    },
+    "version": {
+      "type": "string",
+      "description": "Semantic version shown at install review and used for update comparison."
+    },
+    "description": {
+      "type": "string",
+      "description": "One-line description shown on the install review screen."
+    },
+    "runtime": {
+      "type": "string",
+      "enum": ["process", "wasm", "js", "content"],
+      "description": "Execution runtime: 'process' (stdio JSON-RPC binary), 'wasm' (sandboxed in-daemon WebAssembly), 'js' (sandboxed console iframe), or 'content' (Claude Code skills/commands/agents/hooks/MCP)."
+    },
+    "entry": {
+      "description": "Relative file path inside the plugin folder (for js, wasm, or simple process) or a command descriptor with optional OS overrides (process only). Bare PATH commands like 'node' or 'python3' are refused.",
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "args": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "windows": { "$ref": "#/$defs/platformCommand" },
+            "macos": { "$ref": "#/$defs/platformCommand" },
+            "linux": { "$ref": "#/$defs/platformCommand" }
+          }
+        }
+      ]
+    },
+    "powers": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "run_programs",
+          "read_chats",
+          "agent_tools",
+          "network",
+          "microphone"
+        ]
+      },
+      "description": "Permissions approved by the user at install and pinned in the install record."
+    },
+    "harness": {
+      "type": "object",
+      "required": ["api", "id", "name", "driver"],
+      "additionalProperties": false,
+      "description": "Declares a custom coding-agent harness driver (requires runtime 'process', global or machine scope only).",
+      "properties": {
+        "api": { "const": 1 },
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$"
+        },
+        "name": { "type": "string", "minLength": 1 },
+        "driver": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "windows": { "type": "string", "minLength": 1 },
+                "win32": { "type": "string", "minLength": 1 },
+                "macos": { "type": "string", "minLength": 1 },
+                "darwin": { "type": "string", "minLength": 1 },
+                "linux": { "type": "string", "minLength": 1 },
+                "default": { "type": "string", "minLength": 1 }
+              }
+            }
+          ]
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "models": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "required": ["model"],
+            "properties": {
+              "model": { "type": "string", "minLength": 1 },
+              "display_name": { "type": "string" },
+              "reasoning_efforts": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "is_default": { "type": "boolean" },
+              "detail": { "type": "string" },
+              "note": { "type": "string" }
+            }
+          }
+        },
+        "default_model": { "type": ["string", "null"] },
+        "models_file": { "type": ["string", "null"] },
+        "settings": {
+          "type": ["string", "null"],
+          "enum": ["live", null]
+        },
+        "permission_modes": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "required": ["w", "l"],
+                "properties": {
+                  "w": { "type": "string", "minLength": 1 },
+                  "l": { "type": "string", "minLength": 1 }
+                }
+              }
+            ]
+          }
+        },
+        "default_permission": { "type": ["string", "null"] },
+        "fast": { "type": "boolean" },
+        "mcp": { "type": "boolean" },
+        "commands": { "type": "boolean" },
+        "one_prompt_at_a_time": { "type": "boolean" },
+        "steers_mid_turn": { "type": "boolean" }
+      }
+    },
+    "contributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "What this plugin adds to RMA. Unknown keys (including 'harnesses') are refused at install review.",
+      "properties": {
+        "tools": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": ["name", "description"],
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,47}$"
+              },
+              "description": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 1024
+              },
+              "input_schema": { "$ref": "#/$defs/toolSchema" },
+              "inputSchema": { "$ref": "#/$defs/toolSchema" },
+              "read_only": { "type": "boolean" },
+              "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 600 }
+            }
+          }
+        },
+        "composer_inputs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+              "label": { "type": "string", "minLength": 1, "maxLength": 40 },
+              "icon": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9-]{0,47}$" },
+              "description": { "type": "string" },
+              "entry": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "views": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "title", "place", "entry"],
+            "properties": {
+              "id": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,31}$" },
+              "title": { "type": "string", "minLength": 1, "maxLength": 48 },
+              "place": { "type": "string", "enum": ["sidebar", "machines", "settings"] },
+              "icon": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9-]{0,47}$" },
+              "entry": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["key", "type", "label"],
+            "properties": {
+              "key": { "type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$" },
+              "type": { "type": "string", "enum": ["string", "secret", "boolean", "number", "enum"] },
+              "label": { "type": "string", "minLength": 1 },
+              "help": { "type": "string" },
+              "placeholder": { "type": "string" },
+              "default": {},
+              "options": {
+                "type": "array",
+                "items": {
+                  "oneOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "required": ["value", "label"],
+                      "properties": {
+                        "value": { "type": "string" },
+                        "label": { "type": "string" }
+                      }
+                    }
+                  ]
+                }
+              },
+              "min": { "type": "number" },
+              "max": { "type": "number" },
+              "required": { "type": "boolean" },
+              "sendTo": { "type": "string" },
+              "send_to": { "type": "string" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "platformCommand": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "args": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        }
+      ]
+    },
+    "toolSchema": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "object" },
+        "properties": { "type": "object" },
+        "required": { "type": "array", "items": { "type": "string" } }
+      }
+    }
+  }
+}

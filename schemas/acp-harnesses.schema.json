@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://rma.moreweb.space/schemas/acp-harnesses.schema.json",
+  "title": "RMA Declarative ACP Harnesses (<data_dir>/acp-harnesses.json)",
+  "description": "Configures Agent Client Protocol (ACP) coding agent CLIs loaded by the RMA daemon at startup.",
+  "oneOf": [
+    {
+      "type": "array",
+      "items": { "$ref": "#/$defs/acpHarness" }
+    },
+    {
+      "type": "object",
+      "required": ["harnesses"],
+      "properties": {
+        "harnesses": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/acpHarness" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "acpHarness": {
+      "type": "object",
+      "required": ["id", "label", "command"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{0,63}$",
+          "description": "Unique App id (cannot collide with built-in ids: claude, codex, grok, pi, opencode, agy)."
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable name shown in RMA pickers."
+        },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Executable name on PATH or absolute path to the ACP-compliant agent binary."
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Arguments passed to start the CLI in ACP JSON-RPC stdio mode."
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Extra environment variables set when spawning this ACP harness."
+        },
+        "icon": {
+          "type": "string",
+          "description": "Optional icon hint."
+        }
+      }
+    }
+  }
+}

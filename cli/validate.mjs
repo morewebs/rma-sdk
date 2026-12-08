@@ -1,0 +1,611 @@
+/**
+ * Strict manifest, marketplace, ACP config, and Agent Skills validators
+ * mirroring RMA's actual Rust daemon rules (`plugins.rs`, `manifest.rs`,
+ * `marketplace.rs`, `marketplace/icon.rs`, and Agent Skills Standard).
+ */
+
+import { existsSync, readFileSync, realpathSync, statSync, readdirSync } from 'node:fs';
+import { join, resolve, sep } from 'node:path';
+
+export const BUILTIN_HARNESS_IDS = new Set(['claude', 'codex', 'grok', 'pi', 'opencode', 'agy']);
+export const RESERVED_PLUGIN_NAMES = new Set(['stage', ...BUILTIN_HARNESS_IDS]);
+export const VALID_RUNTIMES = new Set(['process', 'wasm', 'js', 'content']);
+export const VALID_POWERS = new Set(['run_programs', 'read_chats', 'agent_tools', 'network', 'microphone']);
+export const VALID_VIEW_PLACES = new Set(['sidebar', 'machines', 'settings']);
+export const VALID_CONTRIBUTION_KEYS = new Set(['tools', 'composer_inputs', 'views', 'settings']);
+export const VALID_SETTING_TYPES = new Set(['string', 'secret', 'boolean', 'number', 'enum']);
+export const KNOWN_ICONS = new Set([
+  'microphone', 'waveform', 'translate', 'sparkle', 'magicwand', 'notepencil',
+  'notebook', 'bookopen', 'listchecks', 'chatcircle', 'camera', 'image',
+  'paperclip', 'globe', 'code', 'terminal', 'robot', 'lightning', 'clock',
+  'calendar', 'chartbar', 'puzzlepiece',
+]);
+
+const KEBAB_RE = /^[a-z][a-z0-9-]*$/;
+const SNAKE_RE = /^[a-z][a-z0-9_]*$/;
+const ICON_RE = /^[A-Za-z][A-Za-z0-9-]*$/;
+const ROOT_VAR = '${OPENREMOTE_PLUGIN_ROOT}';
+
+function isRelativeInside(p) {
+  if (typeof p !== 'string' || p.length === 0 || p.length > 512) return false;
+  const trimmed = p.startsWith('./') ? p.slice(2) : p;
+  if (!trimmed || trimmed.startsWith('/') || trimmed.includes('\\') || trimmed.includes(':')) return false;
+  return trimmed.split('/').every((part) => part !== '' && part !== '.' && part !== '..');
+}
+
+function checkConfinedFile(dir, rawPath, label, errors, { allowMissingBuild = false, warnings = null } = {}) {
+  let clean = typeof rawPath === 'string' ? rawPath : '';
+  if (clean.startsWith(ROOT_VAR)) {
+    clean = clean.slice(ROOT_VAR.length).replace(/^[/\\]+/, '');
+  }
+  if (!isRelativeInside(clean)) {
+    errors.push(`${label} '${rawPath}' must be a relative path inside the plugin folder (forward slashes, no '..')`);
+    return null;
+  }
+  const trimmed = clean.startsWith('./') ? clean.slice(2) : clean;
+  const full = join(dir, trimmed);
+  if (!existsSync(full)) {
+    const msg = `${label} '${rawPath}' does not exist in the plugin folder`;
+    if (allowMissingBuild && warnings) warnings.push(`${msg} (run the build script before installing)`);
+    else errors.push(msg);
+    return null;
+  }
+  const realRoot = realpathSync(dir);
+  const realTarget = realpathSync(full);
+  const rootPrefix = realRoot.endsWith(sep) ? realRoot : realRoot + sep;
+  if (realTarget !== realRoot && !realTarget.startsWith(rootPrefix)) {
+    errors.push(`${label} '${rawPath}' resolves outside the plugin folder`);
+    return null;
+  }
+  if (!statSync(realTarget).isFile()) {
+    errors.push(`${label} '${rawPath}' is not a regular file`);
+    return null;
+  }
+  return realTarget;
+}
+
+export function currentPlatformKey() {
+  if (process.platform === 'win32') return 'windows';
+  if (process.platform === 'darwin') return 'macos';
+  return 'linux';
+}
+
+export function resolveProcessEntry(dir, manifest) {
+  const entry = manifest.entry;
+  if (!entry) return null;
+  if (typeof entry === 'string') {
+    return { command: entry, args: [] };
+  }
+  const osKey = currentPlatformKey();
+  const override = entry[osKey];
+  if (typeof override === 'string') {
+    return { command: override, args: [] };
+  }
+  if (override && typeof override === 'object') {
+    return { command: override.command, args: Array.isArray(override.args) ? override.args : [] };
+  }
+  return { command: entry.command, args: Array.isArray(entry.args) ? entry.args : [] };
+}
+
+export function resolveHarnessDriver(manifest) {
+  const driver = manifest?.harness?.driver;
+  if (!driver) return null;
+  if (typeof driver === 'string') return driver;
+  if (process.platform === 'win32') return driver.windows ?? driver.win32 ?? driver.default ?? null;
+  if (process.platform === 'darwin') return driver.macos ?? driver.darwin ?? driver.default ?? null;
+  return driver.linux ?? driver.default ?? null;
+}
+
+function checkIcon(icon, label, errors, warnings) {
+  if (icon === undefined || icon === null) return;
+  if (typeof icon !== 'string' || !ICON_RE.test(icon) || icon.endsWith('-') || icon.length > 48) {
+    errors.push(`${label}'s icon '${icon}' must start with a letter, be <= 48 chars, and contain only letters, digits, and dashes`);
+    return;
+  }
+  const normalized = icon.toLowerCase().replace(/[^a-z]/g, '');
+  if (!KNOWN_ICONS.has(normalized)) {
+    warnings.push(`${label}'s icon '${icon}' is not in RMA's built-in icon set; console will fall back to 'puzzlepiece'`);
+  }
+}
+
+export function validatePluginDir(pluginDir, options = {}) {
+  const dir = resolve(pluginDir);
+  const errors = [];
+  const warnings = [];
+  const info = { dir, name: null, runtime: null, hasOpenRemote: false, hasClaude: false, hasZcode: false };
+  const allowMissingBuild = Boolean(options.allowMissingBuild);
+
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) {
+    return { ok: false, errors: [`Plugin directory does not exist: ${dir}`], warnings, info };
+  }
+
+  const orPath = join(dir, 'openremote.json');
+  const claudePath = join(dir, '.claude-plugin', 'plugin.json');
+  const zcodePath = join(dir, '.zcode-plugin', 'plugin.json');
+
+  info.hasOpenRemote = existsSync(orPath);
+  info.hasClaude = existsSync(claudePath);
+  info.hasZcode = existsSync(zcodePath);
+
+  if (!info.hasOpenRemote && !info.hasClaude && !info.hasZcode) {
+    errors.push('Folder has no openremote.json, .claude-plugin/plugin.json, or .zcode-plugin/plugin.json');
+    return { ok: false, errors, warnings, info };
+  }
+
+  let claudeManifest = null;
+  if (info.hasClaude) {
+    try {
+      claudeManifest = JSON.parse(readFileSync(claudePath, 'utf8'));
+    } catch (e) {
+      errors.push(`.claude-plugin/plugin.json is invalid JSON: ${e.message}`);
+    }
+  }
+
+  if (!info.hasOpenRemote) {
+    info.runtime = 'content';
+    info.name = claudeManifest?.name ?? null;
+    if (!info.name && info.hasZcode) {
+      try {
+        info.name = JSON.parse(readFileSync(zcodePath, 'utf8'))?.name ?? null;
+      } catch (e) {
+        errors.push(`.zcode-plugin/plugin.json is invalid JSON: ${e.message}`);
+      }
+    }
+    if (!info.name) {
+      errors.push('Plugin manifest is missing a name');
+    }
+    return { ok: errors.length === 0, errors, warnings, info };
+  }
+
+  let manifest;
+  try {
+    manifest = JSON.parse(readFileSync(orPath, 'utf8'));
+  } catch (e) {
+    errors.push(`openremote.json is invalid JSON: ${e.message}`);
+    return { ok: false, errors, warnings, info };
+  }
+
+  if (manifest.api !== 1) {
+    errors.push(`openremote.json 'api' must be 1 (got ${JSON.stringify(manifest.api)})`);
+  }
+
+  const name = manifest.name ?? claudeManifest?.name ?? null;
+  info.name = name;
+  if (!name || typeof name !== 'string' || !KEBAB_RE.test(name) || name.length > 64) {
+    errors.push(`Plugin 'name' (${JSON.stringify(name)}) must be lowercase letters, digits, and dashes, starting with a letter, <= 64 chars`);
+  } else if (RESERVED_PLUGIN_NAMES.has(name)) {
+    errors.push(`Plugin name '${name}' is reserved by RMA`);
+  }
+
+  if (manifest.displayName !== undefined) {
+    warnings.push("openremote.json 'displayName' is ignored by the daemon (RMA formats 'name' in the UI; put displayName in marketplace.json)");
+  }
+
+  const runtime = manifest.runtime ?? (manifest.entry ? null : 'content');
+  info.runtime = runtime;
+  if (!VALID_RUNTIMES.has(runtime)) {
+    errors.push(`openremote.json 'runtime' must be one of process, wasm, js, content (got ${JSON.stringify(manifest.runtime)})`);
+  }
+
+  if (manifest.powers !== undefined) {
+    if (!Array.isArray(manifest.powers)) {
+      errors.push("openremote.json 'powers' must be an array");
+    } else {
+      for (const p of manifest.powers) {
+        if (!VALID_POWERS.has(p)) {
+          errors.push(`Unknown power '${p}' in powers`);
+        }
+      }
+    }
+  }
+
+  const contributes = manifest.contributes ?? {};
+  if (manifest.contributes !== undefined) {
+    if (typeof contributes !== 'object' || Array.isArray(contributes) || contributes === null) {
+      errors.push("openremote.json 'contributes' must be an object");
+    } else {
+      for (const key of Object.keys(contributes)) {
+        if (key === 'harnesses') {
+          errors.push("contributes.harnesses is refused: declare a harness in openremote.json's top-level 'harness' block");
+        } else if (!VALID_CONTRIBUTION_KEYS.has(key)) {
+          errors.push(`Unknown contributes key '${key}' (allowed: tools, composer_inputs, views, settings)`);
+        }
+      }
+    }
+  }
+
+  // Entry validation
+  const hasTools = Array.isArray(contributes.tools) && contributes.tools.length > 0;
+  const hasInputs = Array.isArray(contributes.composer_inputs) && contributes.composer_inputs.length > 0;
+  const hasViews = Array.isArray(contributes.views) && contributes.views.length > 0;
+  const needsEntry =
+    (runtime === 'process' && (hasTools || hasInputs || hasViews)) ||
+    (runtime === 'wasm' && hasTools);
+
+  if (manifest.entry == null) {
+    if (needsEntry) {
+      errors.push(`openremote.json requires 'entry' for runtime '${runtime}' when contributing runnable items`);
+    }
+  } else if (runtime === 'content') {
+    errors.push("A 'content' plugin runs no RMA code of its own and must not declare 'entry'");
+  } else if (typeof manifest.entry === 'string') {
+    checkConfinedFile(dir, manifest.entry, 'entry', errors, {
+      allowMissingBuild: allowMissingBuild && (runtime === 'process' || runtime === 'wasm'),
+      warnings,
+    });
+  } else if (typeof manifest.entry === 'object' && !Array.isArray(manifest.entry)) {
+    if (runtime !== 'process') {
+      errors.push("Object form 'entry' is only allowed for runtime 'process'");
+    } else {
+      const resolved = resolveProcessEntry(dir, manifest);
+      if (!resolved?.command) {
+        errors.push("process 'entry' must declare 'command'");
+      } else {
+        checkConfinedFile(dir, resolved.command, `entry (${currentPlatformKey()})`, errors, {
+          allowMissingBuild,
+          warnings,
+        });
+      }
+    }
+  } else {
+    errors.push("openremote.json 'entry' must be a relative path string or process command object");
+  }
+
+  // Tools
+  if (hasTools) {
+    if (runtime !== 'process' && runtime !== 'wasm') {
+      errors.push("Only 'process' and 'wasm' plugins may contribute agent 'tools'");
+    }
+    if (contributes.tools.length > 16) {
+      errors.push(`contributes.tools has ${contributes.tools.length} items; install review caps tools at 16 per plugin`);
+    }
+    const seenTools = new Set();
+    let totalSchemaBytes = 0;
+    for (const [idx, tool] of contributes.tools.entries()) {
+      if (!tool || typeof tool !== 'object') {
+        errors.push(`contributes.tools[${idx}] must be an object`);
+        continue;
+      }
+      if (typeof tool.name !== 'string' || !SNAKE_RE.test(tool.name) || tool.name.length > 48) {
+        errors.push(`Tool '${tool.name}' must be lowercase letters, digits, and underscores (letter first, <= 48 chars)`);
+      } else {
+        if (seenTools.has(tool.name)) errors.push(`Duplicate tool name '${tool.name}'`);
+        seenTools.add(tool.name);
+        if (name) {
+          const mcpName = `mcp__openremote__${name}__${tool.name}`;
+          if (mcpName.length > 64) {
+            errors.push(`Full MCP tool name '${mcpName}' is ${mcpName.length} chars (max 64); shorten plugin or tool name`);
+          }
+        }
+      }
+      if (typeof tool.description !== 'string' || !tool.description.trim()) {
+        errors.push(`Tool '${tool.name}' requires a non-empty description`);
+      } else if ([...tool.description].length > 1024) {
+        errors.push(`Tool '${tool.name}' description exceeds 1024 characters`);
+      }
+      const schema = tool.input_schema ?? tool.inputSchema;
+      if (schema !== undefined) {
+        if (!schema || typeof schema !== 'object' || schema.type !== 'object') {
+          errors.push(`Tool '${tool.name}' input_schema must be a JSON Schema object with "type": "object"`);
+        } else {
+          const bytes = Buffer.byteLength(JSON.stringify(schema), 'utf8');
+          totalSchemaBytes += bytes;
+          if (bytes > 4096) {
+            errors.push(`Tool '${tool.name}' input_schema is ${bytes} bytes (max 4096 bytes)`);
+          }
+        }
+      }
+      if (tool.timeout_secs !== undefined && (!Number.isInteger(tool.timeout_secs) || tool.timeout_secs < 1 || tool.timeout_secs > 600)) {
+        errors.push(`Tool '${tool.name}' timeout_secs must be an integer between 1 and 600`);
+      }
+    }
+    if (totalSchemaBytes > 8 * 1024) {
+      warnings.push(`Combined tool schemas are ${totalSchemaBytes} bytes (> 8 KiB); RMA will compact definitions behind plugin_tool_info (max 64 compact stubs)`);
+    }
+  }
+
+  // Composer inputs
+  if (hasInputs) {
+    if (runtime !== 'js' && runtime !== 'process') {
+      errors.push("Only 'js' and 'process' plugins may contribute 'composer_inputs'");
+    }
+    const seenIds = new Set();
+    for (const input of contributes.composer_inputs) {
+      if (typeof input.id !== 'string' || !KEBAB_RE.test(input.id) || input.id.length > 32) {
+        errors.push(`Composer input id '${input.id}' must be lowercase kebab-case <= 32 chars`);
+      } else if (seenIds.has(input.id)) {
+        errors.push(`Duplicate composer input id '${input.id}'`);
+      } else {
+        seenIds.add(input.id);
+      }
+      if (typeof input.label !== 'string' || !input.label.trim() || input.label.length > 40) {
+        errors.push(`Composer input '${input.id}' needs a label of 1..40 chars`);
+      }
+      checkIcon(input.icon, `composer input '${input.id}'`, errors, warnings);
+      if (input.entry) {
+        checkConfinedFile(dir, input.entry, `composer input '${input.id}' entry`, errors);
+      } else if (runtime !== 'js') {
+        errors.push(`Composer input '${input.id}' must declare its own 'entry' HTML/JS file on a process plugin`);
+      } else if (!manifest.entry) {
+        errors.push(`Composer input '${input.id}' needs either its own 'entry' or a top-level plugin 'entry'`);
+      }
+    }
+  }
+
+  // Views
+  if (hasViews) {
+    const seenIds = new Set();
+    for (const view of contributes.views) {
+      if (typeof view.id !== 'string' || !KEBAB_RE.test(view.id) || view.id.length > 32) {
+        errors.push(`View id '${view.id}' must be lowercase kebab-case <= 32 chars`);
+      } else if (seenIds.has(view.id)) {
+        errors.push(`Duplicate view id '${view.id}'`);
+      } else {
+        seenIds.add(view.id);
+      }
+      if (typeof view.title !== 'string' || !view.title.trim() || view.title.length > 48) {
+        errors.push(`View '${view.id}' needs a title of 1..48 chars`);
+      }
+      if (!VALID_VIEW_PLACES.has(view.place)) {
+        errors.push(`View '${view.id}' has invalid place '${view.place}' (allowed: sidebar, machines, settings)`);
+      } else if (view.place !== 'sidebar') {
+        warnings.push(`View '${view.id}' has place '${view.place}': accepted at review, but only 'sidebar' views currently render in the RMA console`);
+      }
+      checkIcon(view.icon, `view '${view.id}'`, errors, warnings);
+      checkConfinedFile(dir, view.entry, `view '${view.id}' entry`, errors);
+    }
+  }
+
+  // Settings
+  if (Array.isArray(contributes.settings)) {
+    const seenKeys = new Set();
+    const stringKeys = new Set(
+      contributes.settings.filter((f) => f && f.type === 'string' && typeof f.key === 'string').map((f) => f.key),
+    );
+    for (const field of contributes.settings) {
+      if (typeof field.key !== 'string' || !SNAKE_RE.test(field.key) || field.key.length > 64) {
+        errors.push(`Setting key '${field.key}' must be lowercase snake_case <= 64 chars`);
+      } else if (seenKeys.has(field.key)) {
+        errors.push(`Duplicate setting key '${field.key}'`);
+      } else {
+        seenKeys.add(field.key);
+      }
+      if (!VALID_SETTING_TYPES.has(field.type)) {
+        errors.push(`Setting '${field.key}' has unknown type '${field.type}'`);
+      }
+      if (typeof field.label !== 'string' || !field.label.trim()) {
+        errors.push(`Setting '${field.key}' requires a non-empty label`);
+      }
+      if (field.type === 'secret' && field.default !== undefined && field.default !== null) {
+        errors.push(`Secret setting '${field.key}' must not have a default value`);
+      }
+      if (field.type === 'enum') {
+        if (!Array.isArray(field.options) || field.options.length === 0) {
+          errors.push(`Enum setting '${field.key}' must declare non-empty options`);
+        }
+      } else if (Array.isArray(field.options) && field.options.length > 0) {
+        errors.push(`Setting '${field.key}' declares options, which only 'enum' supports`);
+      }
+      if (typeof field.min === 'number' && typeof field.max === 'number' && field.min > field.max) {
+        errors.push(`Setting '${field.key}' min (${field.min}) exceeds max (${field.max})`);
+      }
+      const sendTo = field.sendTo ?? field.send_to;
+      if (sendTo !== undefined && sendTo !== null) {
+        if (field.type !== 'secret') {
+          errors.push(`Setting '${field.key}' declares sendTo, which is only allowed on secret settings`);
+        } else if (!stringKeys.has(sendTo)) {
+          errors.push(`Secret setting '${field.key}' sendTo '${sendTo}' must name one of the plugin's string settings`);
+        }
+      }
+    }
+  }
+
+  // Harness block
+  if (manifest.harness !== undefined && manifest.harness !== null) {
+    const h = manifest.harness;
+    if (runtime !== 'process') {
+      errors.push("A plugin with a 'harness' block must use runtime 'process'");
+    }
+    if (h.api !== 1) {
+      errors.push(`harness.api must be 1 (got ${JSON.stringify(h.api)})`);
+    }
+    if (typeof h.id !== 'string' || !KEBAB_RE.test(h.id) || h.id.length > 64) {
+      errors.push(`harness.id '${h.id}' must be lowercase kebab-case <= 64 chars`);
+    } else if (RESERVED_PLUGIN_NAMES.has(h.id)) {
+      errors.push(`harness.id '${h.id}' collides with a built-in RMA harness`);
+    }
+    if (typeof h.name !== 'string' || !h.name.trim()) {
+      errors.push('harness.name must be a non-empty display name');
+    }
+    const driverRel = resolveHarnessDriver(manifest);
+    if (!driverRel) {
+      errors.push(`harness.driver has no executable entry for platform '${currentPlatformKey()}'`);
+    } else {
+      checkConfinedFile(dir, driverRel, `harness.driver (${currentPlatformKey()})`, errors, {
+        allowMissingBuild,
+        warnings,
+      });
+    }
+    if (h.settings !== undefined && h.settings !== null && h.settings !== 'live') {
+      errors.push(`harness.settings must be "live" or omitted (got ${JSON.stringify(h.settings)})`);
+    }
+    if (h.steers_mid_turn === true && h.one_prompt_at_a_time === true) {
+      errors.push('harness cannot set both steers_mid_turn: true and one_prompt_at_a_time: true');
+    }
+    if (Array.isArray(h.permission_modes)) {
+      const words = new Set();
+      for (const row of h.permission_modes) {
+        const word = typeof row === 'string' ? row : row?.w;
+        const label = typeof row === 'string' ? row : row?.l;
+        if (!word || !label) {
+          errors.push('Each harness.permission_modes entry needs non-empty w and l');
+        } else if (words.has(word)) {
+          errors.push(`Duplicate harness.permission_modes word '${word}'`);
+        } else {
+          words.add(word);
+        }
+      }
+      if (h.default_permission && !words.has(h.default_permission)) {
+        errors.push(`harness.default_permission '${h.default_permission}' is not in permission_modes`);
+      }
+    } else if (h.default_permission) {
+      errors.push('harness.default_permission requires permission_modes');
+    }
+  }
+
+  return { ok: errors.length === 0, errors, warnings, info };
+}
+
+function readPngDimensions(buf) {
+  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  if (buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIG)) return null;
+  if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') return null;
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+}
+
+export function validateMarketplaceFile(filePath, options = {}) {
+  const full = resolve(filePath);
+  const errors = [];
+  const warnings = [];
+  if (!existsSync(full)) {
+    return { ok: false, errors: [`Marketplace file not found: ${full}`], warnings };
+  }
+  let catalog;
+  try {
+    catalog = JSON.parse(readFileSync(full, 'utf8'));
+  } catch (e) {
+    return { ok: false, errors: [`Invalid JSON in ${full}: ${e.message}`], warnings };
+  }
+  const marketRoot = full.endsWith(`${sep}.claude-plugin${sep}marketplace.json`)
+    ? resolve(full, '..', '..')
+    : resolve(full, '..');
+
+  if (typeof catalog.name !== 'string' || !catalog.name.trim()) {
+    errors.push('Marketplace catalog requires a non-empty name');
+  }
+  if (!Array.isArray(catalog.plugins)) {
+    errors.push('Marketplace catalog requires a plugins array');
+    return { ok: false, errors, warnings };
+  }
+
+  let totalIconBytes = 0;
+  for (const [i, entry] of catalog.plugins.entries()) {
+    if (!entry?.name) errors.push(`plugins[${i}] missing name`);
+    if (!entry?.source) errors.push(`plugins[${i}] missing source`);
+    const iconRel = entry?.metadata?.openremote?.icon;
+    if (iconRel) {
+      const iconPath = checkConfinedFile(marketRoot, iconRel, `plugins[${i}] icon`, errors);
+      if (iconPath) {
+        const buf = readFileSync(iconPath);
+        totalIconBytes += buf.length;
+        if (buf.length > 128 * 1024) {
+          errors.push(`plugins[${i}] icon '${iconRel}' is ${buf.length} bytes (max 128 KiB)`);
+        }
+        const dims = readPngDimensions(buf);
+        if (!dims) {
+          errors.push(`plugins[${i}] icon '${iconRel}' is not a valid PNG`);
+        } else if (dims.width > 1024 || dims.height > 1024) {
+          errors.push(`plugins[${i}] icon '${iconRel}' is ${dims.width}x${dims.height} (max 1024x1024)`);
+        }
+      }
+    }
+    if (typeof entry?.source === 'string' && !entry.source.startsWith('http')) {
+      const base = catalog.pluginRoot ? join(marketRoot, catalog.pluginRoot) : marketRoot;
+      const pluginDir = join(base, entry.source);
+      if (existsSync(pluginDir) && statSync(pluginDir).isDirectory()) {
+        const res = validatePluginDir(pluginDir, options);
+        for (const err of res.errors) errors.push(`${entry.name}: ${err}`);
+        for (const w of res.warnings) warnings.push(`${entry.name}: ${w}`);
+      } else {
+        errors.push(`plugins[${i}] relative source '${entry.source}' does not exist at ${pluginDir}`);
+      }
+    }
+  }
+  if (totalIconBytes > 1024 * 1024) {
+    errors.push(`Total marketplace icon bytes (${totalIconBytes}) exceed 1 MiB catalog budget`);
+  }
+
+  return { ok: errors.length === 0, errors, warnings };
+}
+
+export function validateAcpConfigFile(filePath) {
+  const full = resolve(filePath);
+  const errors = [];
+  if (!existsSync(full)) {
+    return { ok: false, errors: [`ACP config not found: ${full}`] };
+  }
+  let raw;
+  try {
+    raw = JSON.parse(readFileSync(full, 'utf8'));
+  } catch (e) {
+    return { ok: false, errors: [`Invalid JSON: ${e.message}`] };
+  }
+  const items = Array.isArray(raw) ? raw : Array.isArray(raw?.harnesses) ? raw.harnesses : null;
+  if (!items) {
+    return { ok: false, errors: ['ACP config must be a JSON array or {"harnesses": [...]}'] };
+  }
+  const seen = new Set();
+  for (const [i, item] of items.entries()) {
+    if (!item?.id || !KEBAB_RE.test(item.id) || item.id.length > 64) {
+      errors.push(`harnesses[${i}].id must be lowercase kebab-case <= 64 chars`);
+    } else if (RESERVED_PLUGIN_NAMES.has(item.id)) {
+      errors.push(`harnesses[${i}].id '${item.id}' collides with a built-in RMA harness`);
+    } else if (seen.has(item.id)) {
+      errors.push(`Duplicate ACP harness id '${item.id}'`);
+    } else {
+      seen.add(item.id);
+    }
+    if (!item?.label || typeof item.label !== 'string') {
+      errors.push(`harnesses[${i}] requires a non-empty label`);
+    }
+    if (!item?.command || typeof item.command !== 'string') {
+      errors.push(`harnesses[${i}] requires a non-empty command`);
+    }
+  }
+  return { ok: errors.length === 0, errors };
+}
+
+export function validateSkillsDir(targetPath) {
+  const root = resolve(targetPath);
+  const results = [];
+  if (!existsSync(root)) {
+    return { ok: false, results: [{ name: targetPath, ok: false, errors: [`Path not found: ${root}`] }] };
+  }
+  const dirs = existsSync(join(root, 'SKILL.md'))
+    ? [root]
+    : readdirSync(root, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+        .map((d) => join(root, d.name));
+
+  for (const dir of dirs) {
+    const folderName = dir.split(sep).pop();
+    const errors = [];
+    if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(folderName)) {
+      errors.push(`Folder '${folderName}' must be lowercase kebab-case`);
+    }
+    const skillMd = join(dir, 'SKILL.md');
+    if (!existsSync(skillMd)) {
+      errors.push('Missing SKILL.md');
+    } else {
+      const content = readFileSync(skillMd, 'utf8');
+      const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+      if (!match) {
+        errors.push('SKILL.md must begin with valid YAML frontmatter (--- ... ---)');
+      } else {
+        const fm = match[1];
+        const nameMatch = fm.match(/^name:\s*(.+)$/m);
+        const descMatch = fm.match(/^description:\s*(.+)$/m);
+        const name = nameMatch ? nameMatch[1].trim().replace(/^['"]|['"]$/g, '') : '';
+        const desc = descMatch ? descMatch[1].trim().replace(/^['"]|['"]$/g, '') : '';
+        if (!name) errors.push("Frontmatter missing 'name'");
+        else if (name !== folderName) errors.push(`Frontmatter name '${name}' != directory '${folderName}'`);
+        if (!desc) errors.push("Frontmatter missing 'description'");
+        if (Buffer.byteLength(content, 'utf8') > 256 * 1024) {
+          errors.push('SKILL.md exceeds RMA 256 KiB limit');
+        }
+      }
+    }
+    results.push({ name: folderName, ok: errors.length === 0, errors });
+  }
+  return { ok: results.every((r) => r.ok) && results.length > 0, results };
+}

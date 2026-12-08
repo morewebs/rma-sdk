@@ -1,0 +1,73 @@
+{
+  "api": 1,
+  "name": "workspace-inspector",
+  "version": "0.1.0",
+  "description": "Full-stack Rust process plugin: agent tools, sidebar view, and composer button.",
+  "runtime": "process",
+  "entry": {
+    "command": "bin/workspace-inspector",
+    "args": [],
+    "windows": {
+      "command": "bin/windows-x64/workspace-inspector.exe",
+      "args": []
+    }
+  },
+  "powers": ["run_programs", "agent_tools"],
+  "contributes": {
+    "tools": [
+      {
+        "name": "workspace_summary",
+        "description": "Summarize top-level files and directory counts in the chat's workspace (or an explicit path).",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string", "description": "Optional directory path; defaults to the chat's workspace." }
+          }
+        },
+        "read_only": true,
+        "timeout_secs": 30
+      },
+      {
+        "name": "find_todos",
+        "description": "Scan source files in a workspace for TODO or FIXME comments (up to max_results).",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "path": { "type": "string" },
+            "max_results": { "type": "integer", "minimum": 1, "maximum": 100 }
+          }
+        },
+        "read_only": true,
+        "timeout_secs": 30
+      }
+    ],
+    "views": [
+      {
+        "id": "inspector",
+        "title": "Workspace Inspector",
+        "place": "sidebar",
+        "icon": "list-checks",
+        "entry": "ui/view.html"
+      }
+    ],
+    "composer_inputs": [
+      {
+        "id": "open-inspector",
+        "label": "Inspect workspace",
+        "icon": "list-checks",
+        "entry": "ui/composer.js"
+      }
+    ],
+    "settings": [
+      {
+        "key": "default_max_results",
+        "type": "number",
+        "label": "Max TODO results",
+        "help": "Default cap returned by find_todos and the sidebar view.",
+        "default": 25,
+        "min": 1,
+        "max": 100
+      }
+    ]
+  }
+}

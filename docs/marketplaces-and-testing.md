@@ -1,0 +1,102 @@
+# Marketplaces, Distribution, Testing & Debugging
+
+## Publishing a Marketplace
+
+Any Git repository (or HTTPS JSON endpoint) carrying `.claude-plugin/marketplace.json` (or top-level `marketplace.json`) works as an RMA plugin marketplace.
+
+Working example & JSON Schema:
+- Starter marketplace: [`examples/10-marketplace-starter`](../examples/10-marketplace-starter)
+- JSON Schema: [`schemas/marketplace.schema.json`](../schemas/marketplace.schema.json)
+
+### Example `.claude-plugin/marketplace.json`
+
+```json
+{
+  "name": "my-team-plugins",
+  "owner": { "name": "My Team", "url": "https://example.com" },
+  "metadata": {
+    "description": "Internal RMA plugins.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "quick-note",
+      "displayName": "Quick Note",
+      "description": "Insert a timestamped heading into the composer.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "productivity",
+      "keywords": ["notes", "composer"],
+      "source": "./quick-note",
+      "metadata": {
+        "openremote": {
+          "runtime": "js",
+          "powers": [],
+          "icon": "./quick-note/icon.png"
+        }
+      }
+    }
+  ]
+}
+```
+
+### Catalog Rules & Limits
+- **Reserved marketplace names**: you cannot name a marketplace `local`, `openremote`, `zcode-plugins-official`, or Anthropic's reserved official names.
+- **Custom PNG logos (`metadata.openremote.icon`)**:
+  - Path is relative to the **marketplace root** (not the plugin folder or `pluginRoot`).
+  - Must be a valid PNG, **<= 128 KiB**, **<= 1024 x 1024 px**, within a **1 MiB total icon budget** across the entire catalog.
+  - RMA reads logos only from the cached repository checkout (never external URLs; bare JSON-URL marketplaces cannot supply icons).
+- **Discover `NEW!` section**: adding `"new"` to `keywords` on the official RMA marketplace features the plugin in Discover's `NEW!` strip.
+- **Supported entry `source` shapes**:
+  - Relative folder path: `"./my-plugin"` (prepended with top-level `pluginRoot` if present)
+  - GitHub: `{"source":"github","repo":"owner/repo","path":"sub","ref":"v1.0.0"}`
+  - Git / git-subdir: `{"source":"git","url":"https://...","path":"sub","sha":"..."}`
+  - Archive / URL zip: `{"source":"url","type":"zip","url":"https://...","sha256":"<64 hex>","path":"sub"}` (`sha256` required; HTTPS only except loopback)
+  - npm: `{"source":"npm","package":"...","version":"..."}`
+  - Command: `{"source":"command","command":"...","timeout":60}` (`machine` scope only; never auto-updated if powers grow)
+- **Truth at install & supply-chain pins**: catalog metadata is only for Discover cards. When a user clicks Install, RMA always reads and validates the plugin's real `openremote.json`. Optionally add `"content_sha256": "<64-hex-sha256>"` on a catalog entry to pin the fetched plugin tree's content hash; RMA refuses staging if the tree hash differs.
+- **Shipping compiled binaries**: a marketplace installs a plugin folder as-is, so for `process` and `harness` plugins include prebuilt binaries under `bin/` (e.g. `bin/windows-x64/<name>.exe`, `bin/<name>`) or publish per-platform archives with SHA-256 hashes.
+
+---
+
+## Testing & Debugging Workflow
+
+### 1. Static Validation (Zero Daemon Needed)
+```sh
+node cli/rma-sdk.mjs validate ./my-plugin
+node cli/rma-sdk.mjs validate-marketplace ./.claude-plugin/marketplace.json
+node cli/rma-sdk.mjs validate-acp ./acp-harnesses.json
+node cli/rma-sdk.mjs validate-skills ./skills
+```
+`rma-sdk validate` mirrors the daemon's Rust validation checks (manifest version, reserved names, path confinement, OS entry presence, 64-char MCP tool name cap, 16-tool / 1,024-char description / 4,096-byte schema caps, icon names, `sendTo` targets, and harness flag conflicts).
+
+### 2. Live Protocol Smoke Tests
+```sh
+# Test a process plugin under RMA's exact scrubbed env + stdin EOF shutdown check
+node cli/rma-sdk.mjs smoke-process ./my-plugin --tool my_tool --args '{"text":"hi"}' --ui state
+
+# Test a harness driver's --probe, --commands, and spawn -> prompt -> shutdown loop
+node cli/rma-sdk.mjs smoke-harness ./my-harness --prompt "hello"
+```
+
+### 3. Live Folder Install in RMA
+1. Open RMA -> **Plugins** -> **Install from a file or link** -> **Folder**.
+2. Inspect the staged review screen: verify powers, tools, views, composer buttons, and settings match your intent.
+3. For `process` plugins, watch the daemon's stderr for `plugin <id>:` and `plugin <id> [<level>]:` log lines.
+4. For `js` plugins and process plugin views, inspect console DevTools warnings prefixed `[plugin <name>]`.
+
+---
+
+## Common Pitfalls & Gotchas
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Install refused: "must be a path inside the plugin's folder" | `"entry": "node"` or symlink pointing outside folder | Ship a compiled binary or launcher file inside the plugin folder |
+| Tool refused at review: "longer than 64 characters" | `mcp__openremote__<plugin>__<tool>` exceeds 64 chars | Shorten either the plugin `name` or tool `name` (budget: `plugin.len + tool.len <= 45`) |
+| `openremote.fetch` refuses `http://127.0.0.1:...` | Manifest `default` on a `string` setting does NOT unlock private IPs | User must explicitly save the URL in Settings > Plugins (typing it or clicking **Use default**) |
+| `{{secret:api_key}}` header missing or refused | Secret has `sendTo: "base_url"` and user has not saved `base_url`, or request URL is outside `base_url` | Guide user to save `base_url` (or click **Use default**) and target URLs at or under it |
+| JS plugin view shows blank / module import error | Sandboxed opaque iframe cannot resolve relative ES `import` statements | Bundle JS into one file, or load classic `<script src="...">` tags in order from an `.html` file |
+| View accepted at review but doesn't appear | `view.place` set to `"machines"` or `"settings"` | Use `"place": "sidebar"` (the only view surface rendered in the console today) |
+| Process plugin hangs or stays alive after disable | Binary ignored stdin EOF | Exit cleanly with code 0 as soon as stdin returns EOF |
+| Windows update/remove refused on harness plugin | Running chat holds `.exe` file handle open | Stop the chat running that harness first, then update or remove |
+| `GET /openapi.json` returns 401 | Daemon mounts `/openapi.json` behind Bearer auth | Send `Authorization: Bearer <token>` (handled automatically by `@morewebs/rma-sdk` >= 0.2.0) |

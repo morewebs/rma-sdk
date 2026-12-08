@@ -1,0 +1,30 @@
+{
+  "name": "community-starter-marketplace",
+  "owner": {
+    "name": "Example Author",
+    "url": "https://example.com"
+  },
+  "metadata": {
+    "description": "Starter community marketplace demonstrating RMA catalog entries and local PNG icons.",
+    "version": "0.1.0"
+  },
+  "plugins": [
+    {
+      "name": "quick-note",
+      "displayName": "Quick Note",
+      "description": "Insert a timestamped scratchpad heading into the composer.",
+      "version": "0.1.0",
+      "license": "MIT",
+      "category": "productivity",
+      "keywords": ["notes", "composer", "new"],
+      "source": "./quick-note",
+      "metadata": {
+        "openremote": {
+          "runtime": "js",
+          "powers": [],
+          "icon": "./quick-note/icon.png"
+        }
+      }
+    }
+  ]
+}

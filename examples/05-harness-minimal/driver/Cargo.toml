@@ -1,0 +1,8 @@
+[package]
+name = "minimal-harness-driver"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+rma-harness-sdk = { path = "../../../packages/plugin-rust/crates/rma-harness-sdk" }
+serde_json = "1"

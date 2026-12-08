@@ -1,0 +1,37 @@
+{
+  "api": 1,
+  "name": "api-status-board",
+  "version": "0.1.0",
+  "description": "Sidebar view calling an HTTP API via openremote.fetch with a sendTo-scoped secret.",
+  "runtime": "js",
+  "entry": "view.html",
+  "powers": ["network"],
+  "contributes": {
+    "views": [
+      {
+        "id": "status",
+        "title": "API Status",
+        "place": "sidebar",
+        "icon": "globe",
+        "entry": "view.html"
+      }
+    ],
+    "settings": [
+      {
+        "key": "base_url",
+        "type": "string",
+        "label": "API base URL",
+        "help": "Save this address explicitly (or click Use default) so secrets and localhost URLs are authorized.",
+        "default": "https://api.github.com",
+        "placeholder": "https://api.example.com or http://127.0.0.1:8080"
+      },
+      {
+        "key": "api_token",
+        "type": "secret",
+        "label": "Bearer token (optional)",
+        "help": "Write-only secret injected by the daemon only into requests under API base URL.",
+        "sendTo": "base_url"
+      }
+    ]
+  }
+}
